@@ -19,6 +19,119 @@ dbplyr_dist <- tbl(con, "district_scores")
 ```
 
 ```{r}
+atus_con <- dbConnect(duckdb(), "data/atus.duckdb")
+dbplyr_act <- tbl(atus_con, "activities")
+dbplyr_resp <- tbl(atus_con, "respondents")
+dbplyr_codes <- tbl(atus_con, "activity_codes")
+table_row_counts <- tibble(
+  table = c("activities", "respondents", "activity_codes"),
+  rows = c(
+    dbplyr_act |> summarise(rows = n()) |> collect() |> pull(rows),
+    dbplyr_resp |> summarise(rows = n()) |> collect() |> pull(rows),
+    dbplyr_codes |> summarise(rows = n()) |> collect() |> pull(rows)
+  )
+)
+table_row_counts
+activity_counts_by_major <- dbplyr_act |>
+  left_join(dbplyr_codes, by = "activity_code") |>
+  count(major_name, sort = TRUE) |>
+  collect()
+activity_counts_by_major
+average_duration_by_major <- dbplyr_act |>
+  left_join(dbplyr_codes, by = "activity_code") |>
+  group_by(major_name) |>
+  summarise(average_duration_min = mean(duration_min, na.rm = TRUE)) |>
+  arrange(desc(average_duration_min)) |>
+  collect()
+average_duration_by_major
+respondent_counts <- dbplyr_resp |>
+  count(sex, employment_status, sort = TRUE) |>
+  collect()
+respondent_counts
+respondent_counts_by_year <- dbplyr_resp |>
+  count(year) |>
+  arrange(year) |>
+  collect()
+respondent_counts_by_year
+weekday_not_labor_force_minutes <- dbplyr_act |>
+  inner_join(
+    dbplyr_resp |>
+      filter(day_type == "Weekday", employment_status == "Not in labor force") |>
+      select(tucaseid, sex),
+    by = "tucaseid"
+  ) |>
+  left_join(dbplyr_codes, by = "activity_code") |>
+  group_by(tucaseid, sex, major_name) |>
+  summarise(minutes = sum(duration_min, na.rm = TRUE)) |>
+  collect()
+weekday_not_labor_force_minutes
+activity_avg <- weekday_not_labor_force_minutes |>
+  group_by(sex, major_name) |>
+  summarise(mean_weekday_minutes = mean(minutes))
+activity_avg
+```
+
+```{r}
+hourly_avg <- dbplyr_act |>
+  inner_join(
+    dbplyr_resp |>
+      filter(day_type == "Weekday", employment_status == "Not in labor force") |>
+      select(tucaseid, sex),
+    by = "tucaseid"
+  ) |>
+  left_join(dbplyr_codes, by = "activity_code") |>
+  mutate(start_hour = floor(start_hhmm / 100)) |>
+  filter(
+    major_name %in% c(
+      "Traveling",
+      "Personal Care Activities",
+      "Socializing, Relaxing, and Leisure",
+      "Household Activities"
+    ),
+    start_hour %in% 6:23
+  ) |>
+  group_by(sex, major_name, start_hour) |>
+  summarise(mean_minutes = mean(duration_min, na.rm = TRUE)) |>
+  collect()
+hourly_avg
+dbDisconnect(atus_con, shutdown = TRUE)
+```
+
+```{r}
+activity_avg |>
+  filter(major_name != "Data Codes") |>
+  mutate(major_name = fct_reorder(major_name, mean_weekday_minutes, .fun = mean)) |>
+  ggplot(aes(x = mean_weekday_minutes, y = major_name, fill = sex)) +
+  geom_col(position = "dodge") +
+  labs(
+    title = "Average Daily Minutes by Major Activity Category",
+    subtitle = "Weekday respondents not in the labor force, shown by sex",
+    x = "Average minutes per day",
+    y = "Major activity category",
+    fill = "Sex",
+    caption = "Source: American Time Use Survey data in atus.duckdb"
+  )
+```
+
+```{r}
+ggplot(hourly_avg, aes(x = start_hour, y = mean_minutes, fill = major_name)) +
+  geom_area() +
+  facet_wrap(~sex) +
+  scale_x_continuous(
+    breaks = 6:23,
+    labels = sprintf("%02d:00", 6:23)
+  ) +
+  labs(
+    title = "How the Day Fills Up with Activity",
+    subtitle = "Average minutes by starting hour for weekday respondents not in the labor force",
+    x = "Activity start time",
+    y = "Average minutes",
+    fill = "Major activity category",
+    caption = "Source: American Time Use Survey data in atus.duckdb"
+  )
+```
+
+```{r}
 #| cache: true
 #| cache.extra: !expr file.mtime("data/seda_2025.duckdb")
 score_change <- dbplyr_dist |>
